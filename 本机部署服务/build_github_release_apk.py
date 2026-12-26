@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import struct
+import subprocess
+import tempfile
 import zipfile
 import zlib
 from pathlib import Path
@@ -18,6 +20,26 @@ OLD_URL = (
 OLD_SIZE = struct.pack("<I", 0x4FFA7000)
 NEW_SIZE = struct.pack("<I", 0x4FFFD000)
 DEX_ENTRY = "classes2.dex"
+
+
+def rebuild_dex(data: bytes) -> bytes:
+    """Reassemble with baksmali/smali to rebuild string IDs and references."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / "classes.dex"
+        smali_dir = root / "smali"
+        output = root / "out.dex"
+        source.write_bytes(data)
+
+        subprocess.run(
+            ["baksmali", "d", str(source), "-o", str(smali_dir)],
+            check=True,
+        )
+        subprocess.run(
+            ["smali", "a", str(smali_dir), "-o", str(output)],
+            check=True,
+        )
+        return output.read_bytes()
 
 
 def patch_dex(data: bytes, new_url: bytes) -> bytes:
@@ -33,7 +55,10 @@ def patch_dex(data: bytes, new_url: bytes) -> bytes:
     patched = bytearray(data.replace(OLD_URL, new_url, 1).replace(OLD_SIZE, NEW_SIZE, 1))
     patched[12:32] = hashlib.sha1(patched[32:]).digest()
     patched[8:12] = struct.pack("<I", zlib.adler32(patched[12:]) & 0xFFFFFFFF)
-    return bytes(patched)
+    rebuilt = rebuild_dex(bytes(patched))
+    if rebuilt.count(new_url) != 1 or rebuilt.count(NEW_SIZE) != 1:
+        raise RuntimeError("rebuilt dex failed endpoint or size validation")
+    return rebuilt
 
 
 def main() -> int:
